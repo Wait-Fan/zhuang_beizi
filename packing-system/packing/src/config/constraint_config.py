@@ -132,6 +132,7 @@ class ConstraintConfig:
     allow_box_rotation_90: bool = True
     # 逐箱搜索允许任意一条边竖直，旧配置默认沿用原装箱流程。
     allow_box_rotation_3d: bool = False
+    max_side_height_ratio: Optional[float] = None
 
     # —— 达标盘外形软优化（不参与成功判定）——
     shape_polish_enabled: bool = True

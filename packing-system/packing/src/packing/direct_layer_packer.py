@@ -379,10 +379,15 @@ def build_centered_single_box_solution(
         ),
     )
     allow_rotation = getattr(constraint_config, 'allow_box_rotation_3d', False)
+    max_side_height_ratio = getattr(constraint_config, 'max_side_height_ratio', None)
     for item in ordered_items:
         if allow_rotation:
             initial_dims = get_raw_dims(item)
-            orientations = box_orientations(initial_dims)
+            orientations = box_orientations(
+                initial_dims,
+                max_side_height_ratio=max_side_height_ratio,
+                upright_height=item.get('box_upright_height'),
+            )
         else:
             initial_dims = {axis: float(item.get(axis, 0) or 0)
                             for axis in ('length', 'width', 'height')}
@@ -416,6 +421,8 @@ def build_centered_single_box_solution(
             item_copy = deepcopy(item)
             if raw_dims != initial_dims:
                 item_copy['layered_oriented'] = True
+                if raw_dims['height'] != initial_dims['height']:
+                    item_copy.setdefault('box_upright_height', initial_dims['height'])
             item_copy['position'] = point
             item_copy['length'] = dims['length']
             item_copy['width'] = dims['width']

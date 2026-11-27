@@ -81,9 +81,22 @@ def effective_dims(
     }
 
 
-def box_orientations(dimensions: Dict[str, float]) -> Iterator[Dict[str, float]]:
-    """枚举互异的轴对齐尺寸，原始朝向优先。"""
+def box_orientations(
+    dimensions: Dict[str, float],
+    *,
+    max_side_height_ratio: Optional[float] = None,
+    upright_height: Optional[float] = None,
+) -> Iterator[Dict[str, float]]:
+    """枚举不同的轴对齐朝向，仅对换了竖直边的朝向应用高宽比上限。"""
     axes = ("length", "width", "height")
     sizes = tuple(dimensions[axis] for axis in axes)
-    for orientation in dict.fromkeys(permutations(sizes)):
-        yield dict(zip(axes, orientation))
+    if upright_height is None:
+        upright_height = dimensions["height"]
+    for length, width, height in dict.fromkeys(permutations(sizes)):
+        if (
+            max_side_height_ratio is not None
+            and height != upright_height
+            and height > max_side_height_ratio * min(length, width)
+        ):
+            continue
+        yield dict(zip(axes, (length, width, height)))

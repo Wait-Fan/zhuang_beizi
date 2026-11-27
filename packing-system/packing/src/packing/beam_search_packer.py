@@ -115,6 +115,7 @@ class BeamSearchPacker:
 
         self.pallet_dims = pallet_dims
         self.allow_box_rotation_3d = getattr(constraint_config, 'allow_box_rotation_3d', False)
+        self.max_side_height_ratio = getattr(constraint_config, 'max_side_height_ratio', None)
         self.support_ratio_threshold = support_ratio_threshold
         self.size_tolerance = size_tolerance
         self.z_tolerance = z_tolerance
@@ -265,7 +266,11 @@ class BeamSearchPacker:
             return self.placement_validator.can_fit_in_pallet(item)
         return any(
             self.placement_validator.can_fit_in_pallet(orientation)
-            for orientation in box_orientations(raw_dims(item))
+            for orientation in box_orientations(
+                raw_dims(item),
+                max_side_height_ratio=self.max_side_height_ratio,
+                upright_height=item.get('box_upright_height'),
+            )
         )
 
     def _order_items(
@@ -561,7 +566,13 @@ class BeamSearchPacker:
                 - 'score': 放置得分
         """
         input_dims = raw_dims(item)
-        orientations = box_orientations(input_dims) if self.allow_box_rotation_3d else (input_dims,)
+        orientations = (input_dims,)
+        if self.allow_box_rotation_3d:
+            orientations = box_orientations(
+                input_dims,
+                max_side_height_ratio=self.max_side_height_ratio,
+                upright_height=item.get('box_upright_height'),
+            )
         variants = []
         for oriented in orientations:
             if self.allow_box_rotation_3d and not self.placement_validator.can_fit_in_pallet(oriented):
@@ -569,6 +580,8 @@ class BeamSearchPacker:
             variant = item
             if oriented != input_dims:
                 variant = dict(item, layered_oriented=True)
+                if oriented['height'] != input_dims['height']:
+                    variant.setdefault('box_upright_height', input_dims['height'])
                 variant.update({f'raw_{axis}': value for axis, value in oriented.items()})
             dims = effective_dims(oriented, self.size_tolerance, self.z_tolerance)
             variants.append((variant, oriented, dims))

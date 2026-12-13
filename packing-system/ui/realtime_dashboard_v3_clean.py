@@ -383,9 +383,12 @@ _BOX_ORIENTATION_OPTIONS = (
 
 def _write_orientation_config(
     project_dir: Path, base_config_path: Path, orientations: Tuple[str, ...],
+    *, max_box_height_ratio: Optional[float],
 ) -> Path:
     config = _load_yaml(base_config_path)
-    config.setdefault("constraints", {})["allowed_box_orientations"] = list(orientations)
+    constraints = config.setdefault("constraints", {})
+    constraints["allowed_box_orientations"] = list(orientations)
+    constraints["max_box_height_ratio"] = max_box_height_ratio
     temp_dir = _runtime_temp_dir(project_dir)
     temp_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -943,6 +946,7 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
         self._current_result_path: Optional[Path] = None
         self._live_result_path: Optional[Path] = None
         self._box_orientation_override: Optional[Tuple[str, ...]] = None
+        self._box_height_ratio_override: Optional[float] = None
         try:
             base_config = _load_yaml(Path(project_dir) / DEFAULT_CONFIG_REL)
             ds = base_config.get("data_source") or {}
@@ -2225,6 +2229,14 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
     def choose_box_orientations(self) -> None:
         try:
             constraints = _load_yaml(self.config_path).get("constraints") or {}
+            configured_ratio = constraints.get(
+                "max_box_height_ratio", constraints.get("max_side_height_ratio"),
+            )
+            max_ratio = (
+                self._box_height_ratio_override
+                if self._box_orientation_override is not None else configured_ratio
+            )
+            editor_ratio = 1.5 if max_ratio is None else float(max_ratio)
         except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
             QtWidgets.QMessageBox.warning(self, "无法读取朝向配置", str(exc))
             return
@@ -2251,6 +2263,21 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
                 grid.addWidget(checkbox, row, column)
                 boxes[code] = checkbox
         layout.addLayout(grid)
+        ratio_layout = QtWidgets.QFormLayout()
+        ratio_enabled = QtWidgets.QCheckBox("启用高宽比限制")
+        ratio_enabled.setObjectName("boxHeightRatioEnabled")
+        ratio_enabled.setChecked(max_ratio is not None)
+        ratio_limit = QtWidgets.QDoubleSpinBox()
+        ratio_limit.setObjectName("boxHeightRatioLimit")
+        ratio_limit.setDecimals(4)
+        ratio_limit.setRange(0.0001, 9999.9999)
+        ratio_limit.setSingleStep(0.1)
+        ratio_limit.setValue(editor_ratio)
+        ratio_limit.setEnabled(ratio_enabled.isChecked())
+        ratio_enabled.toggled.connect(ratio_limit.setEnabled)
+        ratio_layout.addRow(ratio_enabled, ratio_limit)
+        ratio_layout.addRow(QtWidgets.QLabel("高宽比 = 放置高度 ÷ 底面短边"))
+        layout.addLayout(ratio_layout)
         buttons = QtWidgets.QDialogButtonBox()
         apply_button = buttons.addButton("应用", QtWidgets.QDialogButtonBox.AcceptRole)
         defaults = buttons.addButton("使用配置文件", QtWidgets.QDialogButtonBox.ResetRole)
@@ -2272,8 +2299,10 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
             self._box_orientation_override = tuple(
                 code for code, box in boxes.items() if box.isChecked()
             )
+            self._box_height_ratio_override = ratio_limit.value() if ratio_enabled.isChecked() else None
         elif result == use_config_result:
             self._box_orientation_override = None
+            self._box_height_ratio_override = None
 
     def show_algorithm_settings_info(self) -> None:
         """Show current backend path/config in a plain dialog for non-technical users."""
@@ -2452,11 +2481,14 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
             try:
                 config_path = _write_orientation_config(
                     self.project_dir, config_path, self._box_orientation_override,
+                    max_box_height_ratio=self._box_height_ratio_override,
                 )
             except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
                 self.on_backend_failed(f"生成箱体朝向配置失败：{exc}")
                 return
             self._write_log(f"[UI] 允许箱体朝向：{', '.join(self._box_orientation_override)}")
+            max_ratio = self._box_height_ratio_override
+            self._write_log(f"[UI] 箱体高宽比上限：{'关闭' if max_ratio is None else f'{max_ratio:g}'}")
         self._active_run_mode = run_mode
         self._api_service_active = api_service_active
         out_path = (

@@ -3,6 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import yaml
+import pytest
 from PyQt5 import QtWidgets
 
 import realtime_dashboard_v3_clean as dashboard
@@ -69,3 +70,21 @@ def test_excel_temp_config_records_selected_success_target(tmp_path):
     }
     assert config["constraints"]["shape_polish_level"] == "strong"
     assert config["constraints"]["shape_polish_seconds_per_pallet"] == 8.0
+
+
+@pytest.mark.parametrize("max_ratio", [1.7, None])
+def test_offline_config_records_height_ratio_override(tmp_path, max_ratio):
+    project = tmp_path / "packing-system"
+    project.mkdir()
+    base = project / "packing_config.yaml"
+    base.write_text("constraints:\n  max_box_height_ratio: 1.5\n", encoding="utf-8")
+
+    generated = dashboard._write_orientation_config(
+        project, base, ("LWH", "WLH"), max_box_height_ratio=max_ratio,
+    )
+
+    assert dashboard._load_yaml(generated)["constraints"] == {
+        "allowed_box_orientations": ["LWH", "WLH"],
+        "max_box_height_ratio": max_ratio,
+    }
+    assert dashboard._load_yaml(base)["constraints"]["max_box_height_ratio"] == 1.5

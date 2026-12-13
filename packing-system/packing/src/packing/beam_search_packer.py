@@ -19,7 +19,7 @@ from .suction_planner import SuctionPlanner
 from ..geometry.gap_checker import side_gap_flags
 from ..geometry.weight_limit import box_weight, fits_weight, pallet_weight_cap
 from ..utils.dimensions import (
-    box_orientations, effective_dims, passes_box_height_ratio, raw_dims,
+    box_orientations, effective_dims, orientation_source_dims, passes_box_height_ratio, raw_dims,
 )
 from ..utils.helpers import apply_suction_pose_fields
 
@@ -116,6 +116,7 @@ class BeamSearchPacker:
 
         self.pallet_dims = pallet_dims
         self.allow_box_rotation_3d = getattr(constraint_config, 'allow_box_rotation_3d', False)
+        self.allowed_box_orientations = getattr(constraint_config, 'allowed_box_orientations', None)
         self.max_box_height_ratio = getattr(constraint_config, 'max_box_height_ratio', None)
         self.support_ratio_threshold = support_ratio_threshold
         self.size_tolerance = size_tolerance
@@ -271,8 +272,9 @@ class BeamSearchPacker:
         return any(
             self.placement_validator.can_fit_in_pallet(orientation)
             for orientation in box_orientations(
-                raw_dims(item),
+                orientation_source_dims(item) if self.allowed_box_orientations else raw_dims(item),
                 max_box_height_ratio=self.max_box_height_ratio,
+                allowed_orientations=self.allowed_box_orientations,
             )
         )
 
@@ -577,18 +579,22 @@ class BeamSearchPacker:
                 - 'score': 放置得分
         """
         input_dims = raw_dims(item)
+        source_dims = orientation_source_dims(item) if self.allowed_box_orientations else input_dims
         orientations = box_orientations(
-            input_dims,
+            source_dims,
             allow_rotation=self.allow_box_rotation_3d,
             max_box_height_ratio=self.max_box_height_ratio,
+            allowed_orientations=self.allowed_box_orientations,
         )
         variants = []
         for oriented in orientations:
             if self.allow_box_rotation_3d and not self.placement_validator.can_fit_in_pallet(oriented):
                 continue
             variant = item
+            if self.allowed_box_orientations:
+                variant = dict(item, input_box_dimensions=source_dims)
             if oriented != input_dims:
-                variant = dict(item, layered_oriented=True)
+                variant = dict(variant, layered_oriented=True)
                 variant.update({f'raw_{axis}': value for axis, value in oriented.items()})
             dims = effective_dims(oriented, self.size_tolerance, self.z_tolerance)
             variants.append((variant, oriented, dims))

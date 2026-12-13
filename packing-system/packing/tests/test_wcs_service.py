@@ -390,7 +390,10 @@ def test_wcs_cli_defaults_to_continuous_and_rejects_unknown_mode():
 
 def test_wcs_uses_only_upright_orientations(monkeypatch, tmp_path):
     config = tmp_path / "packing_config.yaml"
-    config.write_text("constraints:\n  allow_box_rotation_3d: true\n", encoding="utf-8")
+    config.write_text(
+        "constraints:\n  allow_box_rotation_3d: true\n  allowed_box_orientations: [WHL]\n",
+        encoding="utf-8",
+    )
     monkeypatch.setattr(wcs_service_module, "load_data_source_config", lambda path: None)
     monkeypatch.setattr(wcs_service_module, "_load_db_config_from_yaml", lambda path: None)
     monkeypatch.setattr(WcsPackingService, "_ensure_dirs", lambda self: None)
@@ -399,6 +402,7 @@ def test_wcs_uses_only_upright_orientations(monkeypatch, tmp_path):
     service = WcsPackingService(config)
 
     assert service._constraint_config.allow_box_rotation_3d is False
+    assert service._constraint_config.allowed_box_orientations is None
     assert service._constraint_config.allow_box_rotation_90 is True
 
 

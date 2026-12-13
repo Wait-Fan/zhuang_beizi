@@ -16,6 +16,7 @@ from ..geometry.weight_limit import (
     pallet_weight_cap,
 )
 from ..utils.case_group import CASE_GROUP_ORDER_TAG, split_case_group_tag
+from ..utils.dimensions import orientation_source_dims
 from ..utils.helpers import repack_ready_item
 from ..utils.normal_order import annotate_normal_orders
 from .order_processor import OrderProcessor
@@ -128,6 +129,10 @@ class PackingWorkflow:
     ) -> Optional[Dict]:
         if not all_boxes:
             return None
+        allowed_orientations = self._constraint_config.allowed_box_orientations
+        if allowed_orientations is not None:
+            for box in all_boxes:
+                box["input_box_dimensions"] = orientation_source_dims(box)
         print("数据预处理和箱子分组完成（按托盘类型+销售订单号）。\n" + "-" * 40)
 
         # 正常订单箱级打标（平顶不缺角约束的适用判定）：必须按拆分/改名前的
@@ -243,8 +248,10 @@ class PackingWorkflow:
             type_plan, pack_runtime, index_diag = pack_group_recipe_first(
                 self.packer, pallet_type, sales_order_no, boxes_in_group,
                 target_mpm, safe_compare=self.safe_compare,
-                allow_box_rotation=getattr(
-                    self._constraint_config, 'allow_box_rotation_90', True),
+                allow_box_rotation=(
+                    allowed_orientations is None
+                    and getattr(self._constraint_config, 'allow_box_rotation_90', True)
+                ),
             )
             self._print_diagnostics(index_diag, target_mpm)
 

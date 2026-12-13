@@ -10,12 +10,12 @@ BeamSearchPacker 与 direct-layer packer 各自维护一份重复实现。
 """
 
 from copy import deepcopy
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from src.config.constants import MAX_BOX_GAP_MM
 from src.geometry.center_of_mass import validate_center_of_mass
 from src.geometry.gap_checker import passes_box_gap_constraint
-from src.utils.dimensions import passes_box_height_ratio
+from src.utils.dimensions import passes_box_height_ratio, passes_box_orientation
 from src.utils.dimensions import raw_dims as get_raw_dims
 from src.utils.helpers import (
     has_box_above,
@@ -31,6 +31,7 @@ def sanitize_packed_items(
     pallet_dims: Optional[Dict] = None,
     center_of_mass_tolerance: float = 1.0 / 3.0,
     max_box_height_ratio: Optional[float] = None,
+    allowed_box_orientations: Optional[Sequence[str]] = None,
 ) -> Tuple[List[Dict], List[Dict]]:
     """清理不合法的放置。
 
@@ -51,10 +52,13 @@ def sanitize_packed_items(
     kept_items = [deepcopy(item) for item in items]
     removed_items: List[Dict] = []
 
-    if max_box_height_ratio is not None:
+    if max_box_height_ratio is not None or allowed_box_orientations is not None:
         valid_items = []
         for item in kept_items:
-            if passes_box_height_ratio(get_raw_dims(item), max_box_height_ratio):
+            dims = get_raw_dims(item)
+            if passes_box_height_ratio(dims, max_box_height_ratio) and passes_box_orientation(
+                item, dims, allowed_box_orientations,
+            ):
                 valid_items.append(item)
             else:
                 removed_items.append(repack_ready_item(item))

@@ -5,7 +5,11 @@
 """
 
 from itertools import permutations
-from typing import Dict, Iterator, Optional
+from typing import Dict, Iterator, Optional, Sequence
+
+
+BOX_ORIENTATION_CODES = tuple("".join(axes) for axes in permutations("LWH"))
+_DIMENSION_AXES = ("length", "width", "height")
 
 
 def raw_dims(item: Dict, fallback_dims: Optional[Dict] = None) -> Dict[str, float]:
@@ -95,12 +99,34 @@ def box_orientations(
     *,
     allow_rotation: bool = True,
     max_box_height_ratio: Optional[float] = None,
+    allowed_orientations: Optional[Sequence[str]] = None,
 ) -> Iterator[Dict[str, float]]:
-    """枚举通过高宽比检查的轴对齐朝向，优先考虑原始朝向。"""
-    axes = ("length", "width", "height")
-    sizes = tuple(dimensions[axis] for axis in axes)
-    candidates = dict.fromkeys(permutations(sizes)) if allow_rotation else (sizes,)
+    """按 X/Y/Z 对应的输入边枚举朝向。筛选后再去除等边箱的重复姿态。"""
+    codes = BOX_ORIENTATION_CODES if allow_rotation else ("LWH",)
+    sizes = dict(zip("LWH", (dimensions[axis] for axis in _DIMENSION_AXES)))
+    candidates = dict.fromkeys(
+        tuple(sizes[axis] for axis in code) for code in codes
+        if allowed_orientations is None or code in allowed_orientations
+    )
     for size in candidates:
-        orientation = dict(zip(axes, size))
+        orientation = dict(zip(_DIMENSION_AXES, size))
         if passes_box_height_ratio(orientation, max_box_height_ratio):
             yield orientation
+
+
+def orientation_source_dims(item: Dict) -> Dict[str, float]:
+    """重排时仍以初始录入的长宽高为轴，避免在上次的朝向上再套同一规则。"""
+    return item.get("input_box_dimensions") or raw_dims(item)
+
+
+def passes_box_orientation(
+    item: Dict, dimensions: Dict[str, float], allowed_orientations: Optional[Sequence[str]],
+) -> bool:
+    if allowed_orientations is None:
+        return True
+    return any(
+        all(abs(candidate[axis] - dimensions[axis]) <= 1e-9 for axis in _DIMENSION_AXES)
+        for candidate in box_orientations(
+            orientation_source_dims(item), allowed_orientations=allowed_orientations,
+        )
+    )

@@ -132,6 +132,8 @@ class ConstraintConfig:
     allow_box_rotation_90: bool = True
     # 逐箱搜索允许任意一条边竖直，旧配置默认沿用原装箱流程。
     allow_box_rotation_3d: bool = False
+    # X/Y/Z 对应的原始尺寸边，如 LWH 为保持原始朝向。None 沿用旧配置。
+    allowed_box_orientations: Optional[Tuple[str, ...]] = None
     max_box_height_ratio: Optional[float] = None
 
     # —— 达标盘外形软优化（不参与成功判定）——
@@ -139,12 +141,29 @@ class ConstraintConfig:
     shape_polish_level: str = 'standard'
     shape_polish_seconds_per_pallet: float = 3.0
 
+    def __post_init__(self) -> None:
+        selected = self.allowed_box_orientations
+        if selected is None:
+            return
+        from ..utils.dimensions import BOX_ORIENTATION_CODES
+
+        if not isinstance(selected, (tuple, list)) or not selected or any(
+            code not in BOX_ORIENTATION_CODES for code in selected
+        ):
+            raise ValueError(
+                "allowed_box_orientations 至少应选择一个朝向："
+                + ", ".join(BOX_ORIENTATION_CODES)
+            )
+        object.__setattr__(self, 'allowed_box_orientations', tuple(dict.fromkeys(selected)))
+        object.__setattr__(self, 'allow_box_rotation_3d', True)
+
     @classmethod
     def from_dict(cls, data: Optional[Dict]) -> 'ConstraintConfig':
         """从字典创建配置；未提供的键回退默认值，未知键忽略。
 
         容错设计：甲方在 YAML 里漏写或拼错某个键时，不抛异常，而是用安全
         默认值兜底。这样误配置只会退回标准行为，不会让整个流程崩溃。
+        显式提供的朝向列表须合法，避免拼错朝向时放开用户的限制。
         """
         if not data:
             return cls()

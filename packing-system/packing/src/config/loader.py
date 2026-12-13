@@ -213,6 +213,7 @@ def create_default_config_yaml(output_path: Path) -> None:
             # —— baseline 箱子 90° 旋转（朝向规整，带几何门槛；默认 True）——
             'allow_box_rotation_90': True,
             'allow_box_rotation_3d': False,
+            'allowed_box_orientations': None,
             'max_box_height_ratio': None,
         },
         'tolerances': {

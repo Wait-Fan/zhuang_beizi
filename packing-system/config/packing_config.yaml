@@ -66,6 +66,8 @@ constraints:
   allow_box_rotation_90: true
   # 离线装箱 true：逐箱搜索尝试最多六种朝向（含侧放）；false：沿用 main_packer。
   allow_box_rotation_3d: true
+  # 按 X/Y/Z 选择原始长 L、宽 W、高 H 的排列。null 沿用上面的六向开关。
+  allowed_box_orientations: null  # 可选 LWH、WLH、LHW、HLW、WHL、HWL
   # 离线装箱所有朝向的竖直高度 ÷ 底面短边上限。null 表示不限。
   max_box_height_ratio: 1.5
   # 达标后限时尝试更平整、紧凑的摆法；失败时保留原结果，不改变成功判定。

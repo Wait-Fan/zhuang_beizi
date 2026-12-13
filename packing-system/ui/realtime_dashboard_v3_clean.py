@@ -373,6 +373,28 @@ def _load_yaml(path: Path) -> dict:
     return data
 
 
+# 每组保留同一条原始边作为箱高，两个选项交换托盘平面的 X/Y。
+_BOX_ORIENTATION_OPTIONS = (
+    ("原始高 H 朝上", ("LWH", "长 × 宽"), ("WLH", "宽 × 长")),
+    ("原始宽 W 朝上", ("LHW", "长 × 高"), ("HLW", "高 × 长")),
+    ("原始长 L 朝上", ("WHL", "宽 × 高"), ("HWL", "高 × 宽")),
+)
+
+
+def _write_orientation_config(
+    project_dir: Path, base_config_path: Path, orientations: Tuple[str, ...],
+) -> Path:
+    config = _load_yaml(base_config_path)
+    config.setdefault("constraints", {})["allowed_box_orientations"] = list(orientations)
+    temp_dir = _runtime_temp_dir(project_dir)
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    path = temp_dir / f"ui_config_orientations_{stamp}.yaml"
+    with path.open("w", encoding="utf-8") as file:
+        yaml.safe_dump(config, file, allow_unicode=True, sort_keys=False)
+    return path
+
+
 def _write_ui_config(
     project_dir: Path,
     base_config_path: Path,
@@ -920,6 +942,7 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
         self._history_refreshing = False
         self._current_result_path: Optional[Path] = None
         self._live_result_path: Optional[Path] = None
+        self._box_orientation_override: Optional[Tuple[str, ...]] = None
         try:
             base_config = _load_yaml(Path(project_dir) / DEFAULT_CONFIG_REL)
             ds = base_config.get("data_source") or {}
@@ -1152,6 +1175,8 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
         self.action_choose_project.triggered.connect(self.choose_project_dir)
         self.action_choose_config = algo_menu.addAction("选择配置文件…")
         self.action_choose_config.triggered.connect(self.choose_config_file)
+        self.action_box_orientations = algo_menu.addAction("箱体旋转朝向（离线）…")
+        self.action_box_orientations.triggered.connect(self.choose_box_orientations)
         algo_menu.addSeparator()
         self.action_show_algo_settings = algo_menu.addAction("查看当前设置")
         self.action_show_algo_settings.triggered.connect(self.show_algorithm_settings_info)
@@ -2197,6 +2222,59 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
         except Exception as exc:
             self.on_backend_failed(f"加载 JSON 失败：{exc}")
 
+    def choose_box_orientations(self) -> None:
+        try:
+            constraints = _load_yaml(self.config_path).get("constraints") or {}
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+            QtWidgets.QMessageBox.warning(self, "无法读取朝向配置", str(exc))
+            return
+        selected = self._box_orientation_override or constraints.get("allowed_box_orientations")
+        if selected is None:
+            selected = (
+                tuple(code for _, *row in _BOX_ORIENTATION_OPTIONS for code, _ in row)
+                if constraints.get("allow_box_rotation_3d", False)
+                else ("LWH",)
+            )
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle("箱体旋转朝向")
+        layout = QtWidgets.QVBoxLayout(dialog)
+        layout.addWidget(QtWidgets.QLabel(
+            "勾选离线装箱允许的朝向。底面尺寸按托盘 X × Y 排列。"
+        ))
+        grid = QtWidgets.QGridLayout()
+        boxes = {}
+        for row, (label, *options) in enumerate(_BOX_ORIENTATION_OPTIONS):
+            grid.addWidget(QtWidgets.QLabel(label), row, 0)
+            for column, (code, text) in enumerate(options, 1):
+                checkbox = QtWidgets.QCheckBox(f"{text}（{code}）")
+                checkbox.setChecked(code in selected)
+                grid.addWidget(checkbox, row, column)
+                boxes[code] = checkbox
+        layout.addLayout(grid)
+        buttons = QtWidgets.QDialogButtonBox()
+        apply_button = buttons.addButton("应用", QtWidgets.QDialogButtonBox.AcceptRole)
+        defaults = buttons.addButton("使用配置文件", QtWidgets.QDialogButtonBox.ResetRole)
+        buttons.addButton("取消", QtWidgets.QDialogButtonBox.RejectRole)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        use_config_result = 2
+        defaults.clicked.connect(lambda: dialog.done(use_config_result))
+
+        def update_apply_button() -> None:
+            apply_button.setEnabled(any(box.isChecked() for box in boxes.values()))
+
+        for checkbox in boxes.values():
+            checkbox.toggled.connect(update_apply_button)
+        update_apply_button()
+        layout.addWidget(buttons)
+        result = dialog.exec_()
+        if result == QtWidgets.QDialog.Accepted:
+            self._box_orientation_override = tuple(
+                code for code, box in boxes.items() if box.isChecked()
+            )
+        elif result == use_config_result:
+            self._box_orientation_override = None
+
     def show_algorithm_settings_info(self) -> None:
         """Show current backend path/config in a plain dialog for non-technical users."""
         project = getattr(self, "project_dir", None)
@@ -2368,8 +2446,19 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
         if not isinstance(run_mode, str):
             run_mode = self._current_run_mode()
         policy = run_mode_policy(run_mode)
+        api_service_active = policy.uses_api or policy.uses_local_json
+        config_path = self.config_path
+        if not api_service_active and self._box_orientation_override is not None:
+            try:
+                config_path = _write_orientation_config(
+                    self.project_dir, config_path, self._box_orientation_override,
+                )
+            except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+                self.on_backend_failed(f"生成箱体朝向配置失败：{exc}")
+                return
+            self._write_log(f"[UI] 允许箱体朝向：{', '.join(self._box_orientation_override)}")
         self._active_run_mode = run_mode
-        self._api_service_active = policy.uses_api or policy.uses_local_json
+        self._api_service_active = api_service_active
         out_path = (
             None
             if self._api_service_active
@@ -2378,7 +2467,7 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
         self.generated_out_path = out_path
         self.worker = UiPackingWorker(
             self.project_dir,
-            self.config_path,
+            config_path,
             out_path=out_path,
             run_mode=run_mode,
             download_interval=self.download_interval,
@@ -2421,7 +2510,7 @@ class IndustrialPackingWorkbenchClean(IndustrialPackingWorkbench):
             self.step_run.set_state("active", "后端装箱算法正在运行，完成后会自动显示结果")
         self._set_status("running")
         self._write_log("[UI] 开始后端装箱计算。")
-        self._write_log(f"[UI] 使用配置：{self.config_path}")
+        self._write_log(f"[UI] 使用配置：{config_path}")
         if policy.uses_api or policy.uses_local_json:
             self._write_log(f"[UI] 接口运行方式：{run_mode}")
         else:

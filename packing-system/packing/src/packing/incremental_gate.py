@@ -26,7 +26,7 @@ from ..geometry.gap_checker import passes_box_gap_constraint
 from ..geometry.overlap import axis_overlap_len, has_positive_xy_overlap
 from ..geometry.support import direct_support_ratio
 from ..geometry.weight_limit import box_weight, fits_weight, pallet_weight_cap
-from ..utils.dimensions import passes_box_height_ratio
+from ..utils.dimensions import passes_box_height_ratio, passes_box_orientation
 from ..utils.helpers import (
     footprint_area,
     passes_footprint_area_below_constraint,
@@ -90,6 +90,10 @@ def incremental_pallet_ok(
 
     dims = _dims(new_box)
     raw = _raw(new_box)
+    if not passes_box_orientation(
+        new_box, raw, getattr(constraint_config, 'allowed_box_orientations', None),
+    ):
+        return False
     if not passes_box_height_ratio(raw, getattr(constraint_config, 'max_box_height_ratio', None)):
         return False
     pallet_length = float(pallet_dims.get('length', 0) or 0)

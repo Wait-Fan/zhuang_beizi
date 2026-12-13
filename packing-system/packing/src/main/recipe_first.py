@@ -25,7 +25,7 @@ from typing import Dict, List, Optional, Tuple
 from src.geometry.constraint_validator import validate_pallet_constraints
 from src.packing.layered_packer import try_layered_order
 from src.rescue import IndexBuilder
-from src.utils.dimensions import passes_box_height_ratio, raw_dims
+from src.utils.dimensions import passes_box_height_ratio, passes_box_orientation, raw_dims
 
 from .recipe_planner import plan_recipe_pools
 
@@ -135,13 +135,16 @@ def _build_recipe_plan(
     left_rt 单独承载，避免 packing 桶重复计数。
     """
     t0 = time.time()
-    max_box_height_ratio = getattr(getattr(packer, '_cfg', None), 'max_box_height_ratio', None)
+    config = getattr(packer, '_cfg', None)
+    max_box_height_ratio = getattr(config, 'max_box_height_ratio', None)
+    allowed_orientations = getattr(config, 'allowed_box_orientations', None)
     recipe_boxes = boxes_in_group
-    if max_box_height_ratio is not None:
+    if max_box_height_ratio is not None or allowed_orientations is not None:
         # 配方按当前尺寸排整层；超限箱留在原库存，交给后续逐箱搜索换向。
         recipe_boxes = [
             box for box in boxes_in_group
             if passes_box_height_ratio(raw_dims(box), max_box_height_ratio)
+            and passes_box_orientation(box, raw_dims(box), allowed_orientations)
         ]
     pools, _meta = plan_recipe_pools(recipe_boxes, target_mpm, pallet_dims)
     recipe_diag['recipe_planned'] = len(pools)

@@ -1839,6 +1839,7 @@ class PalletPacker:
             pallet_dims=pallet_dims,
             center_of_mass_tolerance=self._cfg.center_of_mass_tolerance,
             max_box_height_ratio=self._cfg.max_box_height_ratio,
+            allowed_box_orientations=self._cfg.allowed_box_orientations,
         )
         return kept, list(removed) + list(remaining)
 

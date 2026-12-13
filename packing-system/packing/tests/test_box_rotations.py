@@ -45,6 +45,66 @@ def test_rotation_disabled_keeps_fixed_beam_orientation():
     assert rest == [box]
 
 
+@pytest.mark.parametrize("orientation", ["LWH", "LHW", "WLH", "WHL", "HLW", "HWL"])
+def test_selected_orientation_reaches_workflow_and_single_box_fallback(orientation):
+    source = dict(zip("LWH", INPUT_SIZE))
+    expected = tuple(source[axis] for axis in orientation)
+    pallet = dict(zip(AXES, (expected[0] + 2, expected[1] + 2, expected[2])))
+    box = dict(_box(), pallet_type="TEST", sales_order_no="ORDER", pallet_dims=pallet)
+    config = ConstraintConfig.from_dict({
+        "allowed_box_orientations": [orientation],
+        "suction_reachability_enabled": False,
+        "shape_polish_enabled": False,
+    })
+    assert config.allowed_box_orientations == (orientation,)
+    packed, rest = BeamSearchPacker(pallet, constraint_config=config).pack([box])
+    centered = build_centered_single_box_solution([box], pallet, constraint_config=config)
+    workflow = build_workflow(constraint_config=config)
+    workflow._report_persister = None
+    report = workflow.run_with_boxes([box])
+    assert rest == []
+    for placement in (packed[0], centered[0], report["pallets"][0]["packed_items"][0]):
+        assert tuple(placement[f"raw_{axis}"] for axis in AXES) == expected
+
+
+def test_orientation_selection_survives_repack_and_equal_edges():
+    from src.utils.dimensions import box_orientations
+    from src.utils.helpers import repack_ready_item
+
+    box = dict(length=40, width=40, height=60, id="box-1", weight=1.0)
+    pallet = dict(length=100, width=100, height=100)
+    config = ConstraintConfig.from_dict({
+        "allowed_box_orientations": ["WHL", "LHW"],
+        "suction_reachability_enabled": False,
+    })
+    assert list(box_orientations(box, allowed_orientations=config.allowed_box_orientations)) == [
+        dict(length=40, width=60, height=40),
+    ]
+    first = build_centered_single_box_solution([box], pallet, constraint_config=config)[0]
+    second = build_centered_single_box_solution(
+        [repack_ready_item(first)], pallet, constraint_config=config
+    )[0]
+    assert tuple(second[f"raw_{axis}"] for axis in AXES) == (40, 60, 40)
+
+
+def test_unselected_orientation_cannot_be_used_to_fit_a_box():
+    pallet = dict(length=102, width=62, height=40)
+    config = ConstraintConfig(
+        allowed_box_orientations=("LWH", "WLH"), suction_reachability_enabled=False,
+    )
+    box = _box()
+    packed, rest = BeamSearchPacker(pallet, constraint_config=config).pack([box])
+    assert packed == []
+    assert rest == [box]
+    assert build_centered_single_box_solution([box], pallet, constraint_config=config) == []
+
+
+@pytest.mark.parametrize("selection", [[], ["XXX"], "LWH"])
+def test_invalid_orientation_selection_is_reported(selection):
+    with pytest.raises(ValueError, match="allowed_box_orientations"):
+        ConstraintConfig.from_dict({"allowed_box_orientations": selection})
+
+
 def test_workflow_outputs_side_placement_with_original_configured_main_packer():
     pallet = {"length": 102, "width": 62, "height": 40}
     box = dict(_box(), pallet_type="TEST", sales_order_no="ORDER", pallet_dims=pallet)

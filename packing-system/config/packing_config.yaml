@@ -66,8 +66,8 @@ constraints:
   allow_box_rotation_90: true
   # 离线装箱 true：逐箱搜索尝试最多六种朝向（含侧放）；false：沿用 main_packer。
   allow_box_rotation_3d: true
-  # 侧放姿态的竖直高度 ÷ 底面短边上限。null 表示不限；原始竖直方向照常可用。
-  max_side_height_ratio: 1.5
+  # 离线装箱所有朝向的竖直高度 ÷ 底面短边上限。null 表示不限。
+  max_box_height_ratio: 1.5
   # 达标后限时尝试更平整、紧凑的摆法；失败时保留原结果，不改变成功判定。
   shape_polish_enabled: true
   # fast=快速约1秒；standard=标准约3秒；strong=强力约8秒。

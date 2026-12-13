@@ -91,6 +91,13 @@ def _enumerate_top_bands(
         if t['per_x'] > 0 and t['height'] <= h_left + 1e-9
         and t['row_mpm'] > 0 and t['count'] >= t['per_x']
     ]
+    # 剩余宽度全按后续最高单位宽度得分填充，是一个乐观上界。
+    max_row_density = [0.0] * (len(rowable) + 1)
+    for i in range(len(rowable) - 1, -1, -1):
+        row = rowable[i]
+        max_row_density[i] = max(
+            max_row_density[i + 1], row['row_mpm'] / row['row_width'],
+        )
     results: List[Tuple[Tuple[Tuple[int, int], ...], float]] = []
     seen: Set[Tuple] = set()
 
@@ -103,6 +110,8 @@ def _enumerate_top_bands(
                 seen.add(sig)
                 results.append((sig, mpm))
             return  # 已达下限就收口，不再加行（控制溢出与规模）
+        if mpm + (width_left + 1e-9) * max_row_density[pos] + 1e-9 < mpm_lo:
+            return
         for i in range(pos, len(rowable)):
             t = rowable[i]
             if t['row_width'] > width_left + 1e-9:

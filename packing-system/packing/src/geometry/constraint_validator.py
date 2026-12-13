@@ -18,6 +18,7 @@ from .overlap import axis_overlap_len
 from .support import direct_support_ratio
 from .weight_limit import check_pallet_weight, pallet_weight_cap
 from ..utils.case_group import find_case_group_violation
+from ..utils.dimensions import passes_box_height_ratio, raw_dims
 from ..utils.helpers import passes_footprint_area_below_constraint
 
 
@@ -76,6 +77,7 @@ def validate_pallet_constraints(
         from ..packing.stacking_policy import (
             passes_same_size_heavier_below_constraint,
         )
+    max_box_height_ratio = getattr(constraint_config, 'max_box_height_ratio', None)
     violations: List[Dict] = []
     items = pallet_plan.get("packed_items", []) or []
     # case_group 同组约束（必须约束，数据驱动：全 0/缺失时永不触发）：
@@ -144,11 +146,14 @@ def validate_pallet_constraints(
             other for other in items
             if other.get("id") != item_id and other.get("position")
         ]
-        raw = {
-            "length": float(item.get("raw_length", item.get("length", 0)) or 0),
-            "width": float(item.get("raw_width", item.get("width", 0)) or 0),
-            "height": float(item.get("raw_height", item.get("height", 0)) or 0),
-        }
+        raw = raw_dims(item)
+        if not passes_box_height_ratio(raw, max_box_height_ratio):
+            violations.append({
+                "type": "box_height_ratio",
+                "box_id": item_id,
+                "dimensions": raw,
+                "max_ratio": max_box_height_ratio,
+            })
         if not passes_box_gap_constraint(
             pos, dims, raw, others, max_gap=max_gap,
             pallet_dims=pallet_dims,

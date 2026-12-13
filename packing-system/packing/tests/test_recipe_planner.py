@@ -250,3 +250,50 @@ if __name__ == '__main__':
     test_safe_mode_still_runs_baseline()
     test_pack_instance_rejects_gap_even_after_target_met()
     print('[PASS] 所有测试通过！')
+
+
+
+def test_top_band_does_not_enumerate_width_combinations_that_cannot_reach_target():
+    from src.main.recipe_planner import _enumerate_top_bands
+
+    class TrackedRow(dict):
+        width_reads = 0
+
+        def __getitem__(self, key):
+            if key == "row_width":
+                self.width_reads += 1
+            return super().__getitem__(key)
+
+    rows = [
+        TrackedRow(idx=i, per_x=1, count=8, height=50, row_width=200, row_mpm=0.04)
+        for i in range(4)
+    ]
+
+    assert _enumerate_top_bands(rows, 200, 2240, 0.75, 1.0) == []
+    assert sum(row.width_reads for row in rows) <= 2 * len(rows)
+
+
+def test_recipe_search_omits_invalid_upright_candidates_without_dropping_boxes(monkeypatch):
+    import src.main.recipe_first as recipe
+
+    tall = _mk("tall-", 2, 140, 440, 580, 4)
+    flat = _mk("flat-", 2, 440, 580, 140, 4)
+    packer = _StubPacker()
+    packer._cfg = ConstraintConfig(allow_box_rotation_3d=True, max_box_height_ratio=1.5)
+    recipe_box_ids = []
+
+    def planner(boxes, target, pallet_dims):
+        recipe_box_ids.extend(box["id"] for box in boxes)
+        return [], {}
+
+    monkeypatch.setattr(recipe, "plan_recipe_pools", planner)
+    monkeypatch.setattr(recipe, "try_layered_order", lambda *args: None)
+
+    plans, _, _ = recipe.pack_group_recipe_first(
+        packer, "MH423C", "T1", tall + flat, 192,
+    )
+
+    assert recipe_box_ids == [box["id"] for box in flat]
+    assert [box["id"] for plan in plans for box in plan["packed_items"]] == [
+        box["id"] for box in tall + flat
+    ]

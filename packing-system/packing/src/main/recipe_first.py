@@ -25,6 +25,7 @@ from typing import Dict, List, Optional, Tuple
 from src.geometry.constraint_validator import validate_pallet_constraints
 from src.packing.layered_packer import try_layered_order
 from src.rescue import IndexBuilder
+from src.utils.dimensions import passes_box_height_ratio, raw_dims
 
 from .recipe_planner import plan_recipe_pools
 
@@ -134,13 +135,21 @@ def _build_recipe_plan(
     left_rt 单独承载，避免 packing 桶重复计数。
     """
     t0 = time.time()
-    pools, _meta = plan_recipe_pools(boxes_in_group, target_mpm, pallet_dims)
+    max_box_height_ratio = getattr(getattr(packer, '_cfg', None), 'max_box_height_ratio', None)
+    recipe_boxes = boxes_in_group
+    if max_box_height_ratio is not None:
+        # 配方按当前尺寸排整层；超限箱留在原库存，交给后续逐箱搜索换向。
+        recipe_boxes = [
+            box for box in boxes_in_group
+            if passes_box_height_ratio(raw_dims(box), max_box_height_ratio)
+        ]
+    pools, _meta = plan_recipe_pools(recipe_boxes, target_mpm, pallet_dims)
     recipe_diag['recipe_planned'] = len(pools)
     if not pools:
         recipe_diag['recipe_seconds'] += time.time() - t0
         return None, {}, {}
 
-    t_recipe = time.time()
+    print(f"  - 配方枚举完成：{len(pools)} 个托盘配方，开始试装。", flush=True)
     instances: List[Dict] = []
     for idx, pool in enumerate(pools, 1):
         packed = _pack_instance(packer, pool, target_mpm, pallet_dims, idx)
@@ -171,6 +180,7 @@ def _build_recipe_plan(
     # 实装失败实例的箱子 id 不在 used_ids 内，天然回落到剩余池
     leftover = [b for b in boxes_in_group if b.get('id') not in used_ids]
     if leftover:
+        print(f"  - 配方试装结束，开始装剩余 {len(leftover)} 箱。", flush=True)
         left_plan, left_rt, left_diag = packer.pack_group(
             pallet_type, sales_order_no, leftover, target_mpm
         )
@@ -269,6 +279,8 @@ def pack_group_recipe_first(
 
     if safe_compare or recipe_plan is None:
         # 审计模式，或配方路径不可用（无实例/守恒失败）→ 跑基线
+        if recipe_plan is None:
+            print(f"  - 开始逐箱搜索，本组 {len(boxes_in_group)} 箱。", flush=True)
         base_plan, base_rt, base_diag = packer.pack_group(
             pallet_type, sales_order_no, boxes_in_group, target_mpm
         )

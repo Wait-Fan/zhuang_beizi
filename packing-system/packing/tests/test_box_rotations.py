@@ -122,14 +122,14 @@ def test_incremental_repacking_does_not_add_tolerance_twice():
     [
         ((40, 100, 60), (42, 62, 100), None),  # side ratio 2.5
         ((60, 90, 80), (82, 62, 90), (80, 60, 90)),  # side ratio 1.5
-        ((40, 60, 100), (42, 62, 100), (40, 60, 100)),  # original height
+        ((40, 60, 100), (42, 62, 100), None),  # original height also exceeds limit
     ],
 )
-def test_side_orientation_ratio_limit(size, pallet_size, expected):
+def test_box_orientation_ratio_limit(size, pallet_size, expected):
     box = dict(zip(AXES, size), id="box-1", weight=1.0)
     pallet = dict(zip(AXES, pallet_size))
     config = ConstraintConfig(
-        allow_box_rotation_3d=True, max_side_height_ratio=1.5,
+        allow_box_rotation_3d=True, max_box_height_ratio=1.5,
         suction_reachability_enabled=False,
     )
 
@@ -143,21 +143,73 @@ def test_side_orientation_ratio_limit(size, pallet_size, expected):
         assert actual == expected
 
 
-def test_repack_can_restore_a_tall_original_orientation():
-    from src.utils.helpers import repack_ready_item
-
+def test_workflow_lays_flat_a_box_with_a_tall_original_orientation():
+    pallet = dict(zip(AXES, (1440, 2240, 720)))
+    box = dict(zip(AXES, (140, 440, 580)), id=1030, weight=1.0,
+               min_pack_multiple=1.0, pallet_type="TEST",
+               sales_order_no="ORDER", pallet_dims=pallet)
     config = ConstraintConfig(
-        allow_box_rotation_3d=True, max_side_height_ratio=1.5,
-        suction_reachability_enabled=False,
+        allow_box_rotation_3d=True, max_box_height_ratio=1.5,
+        suction_reachability_enabled=False, shape_polish_enabled=False,
     )
-    low_pallet = dict(zip(AXES, (102, 62, 40)))
-    low_packer = BeamSearchPacker(low_pallet, constraint_config=config)
-    side, rest = low_packer.pack([_box()], num_restarts=1)
-    assert rest == []
+    workflow = build_workflow(constraint_config=config)
+    workflow._report_persister = None
 
-    upright_pallet = dict(zip(AXES, (42, 62, 100)))
-    upright_packer = BeamSearchPacker(upright_pallet, constraint_config=config)
-    packed, rest = upright_packer.pack([repack_ready_item(side[0])], num_restarts=1)
+    report = workflow.run_with_boxes([box])
 
-    assert rest == []
-    assert tuple(packed[0][f"raw_{axis}"] for axis in AXES) == INPUT_SIZE
+    (placement,) = [item for pallet in report["pallets"] for item in pallet["packed_items"]]
+    assert placement["id"] == 1030
+    assert placement["raw_height"] == 140
+    assert sorted(placement[f"raw_{axis}"] for axis in AXES[:2]) == [440, 580]
+
+
+def test_height_ratio_is_a_final_and_incremental_constraint():
+    from src.geometry.constraint_validator import validate_pallet_constraints
+    from src.packing.incremental_gate import incremental_pallet_ok
+
+    pallet = dict(zip(AXES, (1440, 2240, 720)))
+    box = dict(zip(AXES, (142, 442, 580)), id=1030, weight=1.0,
+               raw_length=140, raw_width=440, raw_height=580,
+               position={"x": 0, "y": 0, "z": 0})
+    config = ConstraintConfig(
+        max_box_height_ratio=1.5, suction_reachability_enabled=False,
+    )
+
+    result = validate_pallet_constraints(
+        {"packed_items": [box]}, pallet, constraint_config=config,
+    )
+
+    assert any(v["type"] == "box_height_ratio" for v in result["violations"])
+    assert not incremental_pallet_ok(box, [], pallet, constraint_config=config)
+
+
+
+def test_beam_candidate_limit_preserves_ranking_with_fewer_geometry_checks(monkeypatch):
+    import random
+
+    pallet = dict(zip(AXES, (300, 300, 200)))
+    config = ConstraintConfig(
+        allow_box_rotation_3d=True, max_box_height_ratio=1.5,
+        suction_reachability_enabled=False, xy_tolerance=0,
+    )
+    packer = BeamSearchPacker(pallet, constraint_config=config)
+    placed = [dict(zip(AXES, (80, 80, 80)), id="base", weight=1.0,
+                   position={"x": 0, "y": 0, "z": 0})]
+    count = 0
+    bounds_check = packer.placement_validator.is_within_bounds
+
+    def counted_bounds(point, dims):
+        nonlocal count
+        count += 1
+        return bounds_check(point, dims)
+
+    monkeypatch.setattr(packer.placement_validator, "is_within_bounds", counted_bounds)
+    full = packer._generate_feasible_candidates(_box(), placed, random.Random(7))
+    full_count, count = count, 0
+    limited = packer._generate_feasible_candidates(
+        _box(), placed, random.Random(7), candidate_limit=1,
+    )
+
+    assert len(full) > 1
+    assert limited == sorted(full, key=lambda candidate: candidate["score"])[:1]
+    assert count < full_count

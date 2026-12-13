@@ -8,7 +8,6 @@ from typing import Callable, Dict, List, Optional, Tuple
 import random
 import time
 from copy import deepcopy
-from itertools import product
 
 from .candidate_generator import CandidatePointGenerator
 from .placement_validator import PlacementValidator
@@ -19,7 +18,9 @@ from .stacking_policy import (
 from .suction_planner import SuctionPlanner
 from ..geometry.gap_checker import side_gap_flags
 from ..geometry.weight_limit import box_weight, fits_weight, pallet_weight_cap
-from ..utils.dimensions import box_orientations, effective_dims, raw_dims
+from ..utils.dimensions import (
+    box_orientations, effective_dims, passes_box_height_ratio, raw_dims,
+)
 from ..utils.helpers import apply_suction_pose_fields
 
 
@@ -115,7 +116,7 @@ class BeamSearchPacker:
 
         self.pallet_dims = pallet_dims
         self.allow_box_rotation_3d = getattr(constraint_config, 'allow_box_rotation_3d', False)
-        self.max_side_height_ratio = getattr(constraint_config, 'max_side_height_ratio', None)
+        self.max_box_height_ratio = getattr(constraint_config, 'max_box_height_ratio', None)
         self.support_ratio_threshold = support_ratio_threshold
         self.size_tolerance = size_tolerance
         self.z_tolerance = z_tolerance
@@ -263,13 +264,15 @@ class BeamSearchPacker:
 
     def _can_fit_in_pallet(self, item: Dict) -> bool:
         if not self.allow_box_rotation_3d:
-            return self.placement_validator.can_fit_in_pallet(item)
+            return self.placement_validator.can_fit_in_pallet(item) and (
+                self.max_box_height_ratio is None
+                or passes_box_height_ratio(raw_dims(item), self.max_box_height_ratio)
+            )
         return any(
             self.placement_validator.can_fit_in_pallet(orientation)
             for orientation in box_orientations(
                 raw_dims(item),
-                max_side_height_ratio=self.max_side_height_ratio,
-                upright_height=item.get('box_upright_height'),
+                max_box_height_ratio=self.max_box_height_ratio,
             )
         )
 
@@ -493,7 +496,12 @@ class BeamSearchPacker:
                     })
                     skip_added = True
 
-                candidates = self._generate_feasible_candidates(item, state['placed_boxes'], rng)
+                placed_boxes = state['placed_boxes']
+                # 空盘保留各个朝向，其他情况下只需要会进入下一轮的候选。
+                limit = None if self.allow_box_rotation_3d and not placed_boxes else candidate_limit
+                candidates = self._generate_feasible_candidates(
+                    item, placed_boxes, rng, candidate_limit=limit,
+                )
                 if not candidates:
                     if not skip_added:
                         new_state = {
@@ -544,7 +552,9 @@ class BeamSearchPacker:
         self,
         item: Dict,
         placed_boxes: List[Dict],
-        rng: random.Random
+        rng: random.Random,
+        *,
+        candidate_limit: Optional[int] = None,
     ) -> List[Dict]:
         """
         为待放置物品生成所有可行的候选放置位置
@@ -559,6 +569,7 @@ class BeamSearchPacker:
             item: 待放置的物品信息
             placed_boxes: 已放置物品的列表
             rng: 随机数生成器
+            candidate_limit: 仅查找排序靠前的候选；空值时保留该层全部候选。
 
         Returns:
             可行候选位置列表，每个元素包含：
@@ -566,13 +577,11 @@ class BeamSearchPacker:
                 - 'score': 放置得分
         """
         input_dims = raw_dims(item)
-        orientations = (input_dims,)
-        if self.allow_box_rotation_3d:
-            orientations = box_orientations(
-                input_dims,
-                max_side_height_ratio=self.max_side_height_ratio,
-                upright_height=item.get('box_upright_height'),
-            )
+        orientations = box_orientations(
+            input_dims,
+            allow_rotation=self.allow_box_rotation_3d,
+            max_box_height_ratio=self.max_box_height_ratio,
+        )
         variants = []
         for oriented in orientations:
             if self.allow_box_rotation_3d and not self.placement_validator.can_fit_in_pallet(oriented):
@@ -580,8 +589,6 @@ class BeamSearchPacker:
             variant = item
             if oriented != input_dims:
                 variant = dict(item, layered_oriented=True)
-                if oriented['height'] != input_dims['height']:
-                    variant.setdefault('box_upright_height', input_dims['height'])
                 variant.update({f'raw_{axis}': value for axis, value in oriented.items()})
             dims = effective_dims(oriented, self.size_tolerance, self.z_tolerance)
             variants.append((variant, oriented, dims))
@@ -603,72 +610,82 @@ class BeamSearchPacker:
         # 按Z轴排序
         sorted_z_levels = sorted(grouped_by_z.keys())
 
-        # 寻找最低可行Z层
-        feasible_candidates = []
+        support_tops = [
+            (box['position']['z'] + box['height'], box) for box in placed_boxes
+        ]
+        limit_candidates = candidate_limit is not None and candidate_limit > 0
         for z_level in sorted_z_levels:
+            # 同一高度的候选共享潜在支撑箱；各约束仍按自己的容差精确校验。
+            supports = [
+                box for top, box in support_tops if abs(top - z_level) <= 1e-5
+            ] if z_level > 0 else []
+            points = grouped_by_z[z_level]
+            if limit_candidates:
+                points = sorted(points, key=lambda p: (p['y'], p['x']))
             layer_candidates = []
-            for point, (variant, oriented, dims) in product(grouped_by_z[z_level], variants):
-                # 边界检查
-                if not self.placement_validator.is_within_bounds(point, dims):
-                    continue
-
-                # 同尺寸重箱在下（可关约束）
-                if self.same_size_heavier_below_enabled and not (
-                    self.placement_validator.satisfies_stacking_order(
-                        variant, point, dims, placed_boxes,
-                        compare_all_axes=self.allow_box_rotation_3d,
-                    )
-                ):
-                    continue
-
-                # 小面积在下：正下方不得有投影面积更大的箱子（可关约束）
-                if self.footprint_area_below_enabled and not (
-                    self.placement_validator.satisfies_footprint_area_order(
-                        variant, point, dims, placed_boxes
-                    )
-                ):
-                    continue
-
-                # 重叠检查
-                if self.placement_validator.check_overlap(point, dims, placed_boxes):
-                    continue
-
-                # 稳定性检查
-                if not self.placement_validator.is_stable(point, dims, placed_boxes):
-                    continue
-
-                # 机器人可达性检查
-                if self.robot_reachability_enabled:
-                    suction_pose = self.suction_planner.find_reachable_suction_pose(
-                        point, dims, placed_boxes, raw_dims=oriented
-                    )
-                    if suction_pose is None:
+            for point in points:
+                for variant, oriented, dims in variants:
+                    # 边界检查
+                    if not self.placement_validator.is_within_bounds(point, dims):
                         continue
-                else:
-                    suction_pose = None
 
-                # 创建放置后的箱子对象
-                placed_item = deepcopy(variant)
-                placed_item['position'] = dict(point)
-                placed_item.update(dims)
-                placed_item.update({f'raw_{axis}': value for axis, value in oriented.items()})
-                if suction_pose:
-                    apply_suction_pose_fields(placed_item, suction_pose)
+                    # 同尺寸重箱在下（可关约束）
+                    if self.same_size_heavier_below_enabled and not (
+                        self.placement_validator.satisfies_stacking_order(
+                            variant, point, dims, supports,
+                            compare_all_axes=self.allow_box_rotation_3d,
+                        )
+                    ):
+                        continue
 
-                # 计算放置得分
-                score = self._placement_score(point, dims, placed_boxes)
+                    # 小面积在下：正下方不得有投影面积更大的箱子（可关约束）
+                    if self.footprint_area_below_enabled and not (
+                        self.placement_validator.satisfies_footprint_area_order(
+                            variant, point, dims, supports
+                        )
+                    ):
+                        continue
 
-                layer_candidates.append({
-                    'box': placed_item,
-                    'score': score
-                })
+                    # 重叠检查
+                    if self.placement_validator.check_overlap(point, dims, placed_boxes):
+                        continue
 
-            # 如果找到可行候选，只使用最低层
+                    # 稳定性检查
+                    if not self.placement_validator.is_stable(point, dims, supports):
+                        continue
+
+                    # 机器人可达性检查
+                    if self.robot_reachability_enabled:
+                        suction_pose = self.suction_planner.find_reachable_suction_pose(
+                            point, dims, placed_boxes, raw_dims=oriented
+                        )
+                        if suction_pose is None:
+                            continue
+                    else:
+                        suction_pose = None
+
+                    # 创建放置后的箱子对象
+                    placed_item = deepcopy(variant)
+                    placed_item['position'] = dict(point)
+                    placed_item.update(dims)
+                    placed_item.update({f'raw_{axis}': value for axis, value in oriented.items()})
+                    if suction_pose:
+                        apply_suction_pose_fields(placed_item, suction_pose)
+
+                    # 计算放置得分
+                    score = self._placement_score(point, dims, supports)
+
+                    layer_candidates.append({
+                        'box': placed_item,
+                        'score': score
+                    })
+
+                # 同一点的朝向全部检查后，后续点的坐标得分必定更差。
+                if limit_candidates and len(layer_candidates) >= candidate_limit:
+                    return sorted(layer_candidates, key=lambda c: c['score'])[:candidate_limit]
             if layer_candidates:
-                feasible_candidates = layer_candidates
-                break
-
-        return feasible_candidates
+                return layer_candidates
+        return []
 
     def _placement_score(
         self,

@@ -132,7 +132,7 @@ class ConstraintConfig:
     allow_box_rotation_90: bool = True
     # 逐箱搜索允许任意一条边竖直，旧配置默认沿用原装箱流程。
     allow_box_rotation_3d: bool = False
-    max_side_height_ratio: Optional[float] = None
+    max_box_height_ratio: Optional[float] = None
 
     # —— 达标盘外形软优化（不参与成功判定）——
     shape_polish_enabled: bool = True
@@ -149,6 +149,8 @@ class ConstraintConfig:
         if not data:
             return cls()
         known = {k: v for k, v in data.items() if k in cls.__annotations__}
+        if 'max_side_height_ratio' in data:
+            known.setdefault('max_box_height_ratio', data['max_side_height_ratio'])
         # YAML 列表 → 元组（frozen dataclass 保持不可变语义）
         if 'flat_top_pallet_types' in known:
             value = known['flat_top_pallet_types']

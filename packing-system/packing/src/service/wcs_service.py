@@ -413,9 +413,10 @@ class WcsPackingService:
         self._repo = WcsStockRepository(self._db_cfg)
         self._repo_all = WcsStockAllRepository(self._db_cfg)
         self._safe_compare = safe_compare
-        # 现场接口只有平面 0°/90° 转向指令，侧放方案留给离线装箱。
+        # 现场接口只有平面转向指令，离线朝向及高宽比设置不用于 WCS。
         self._constraint_config = replace(
-            load_constraint_config(self._config_path), allow_box_rotation_3d=False,
+            load_constraint_config(self._config_path),
+            allow_box_rotation_3d=False, max_box_height_ratio=None,
         )
         yaml_path = _resolve_yaml_path(self._config_path)
         config_data = ConfigLoader(yaml_path).config_data if yaml_path else {}

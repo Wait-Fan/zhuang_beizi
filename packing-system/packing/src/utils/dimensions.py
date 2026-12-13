@@ -81,22 +81,26 @@ def effective_dims(
     }
 
 
+def passes_box_height_ratio(
+    dimensions: Dict[str, float], max_ratio: Optional[float],
+) -> bool:
+    """按放置后的实际尺寸比较高度与底面短边。"""
+    return max_ratio is None or (
+        dimensions["height"] <= max_ratio * min(dimensions["length"], dimensions["width"])
+    )
+
+
 def box_orientations(
     dimensions: Dict[str, float],
     *,
-    max_side_height_ratio: Optional[float] = None,
-    upright_height: Optional[float] = None,
+    allow_rotation: bool = True,
+    max_box_height_ratio: Optional[float] = None,
 ) -> Iterator[Dict[str, float]]:
-    """枚举不同的轴对齐朝向，仅对换了竖直边的朝向应用高宽比上限。"""
+    """枚举通过高宽比检查的轴对齐朝向，优先考虑原始朝向。"""
     axes = ("length", "width", "height")
     sizes = tuple(dimensions[axis] for axis in axes)
-    if upright_height is None:
-        upright_height = dimensions["height"]
-    for length, width, height in dict.fromkeys(permutations(sizes)):
-        if (
-            max_side_height_ratio is not None
-            and height != upright_height
-            and height > max_side_height_ratio * min(length, width)
-        ):
-            continue
-        yield dict(zip(axes, (length, width, height)))
+    candidates = dict.fromkeys(permutations(sizes)) if allow_rotation else (sizes,)
+    for size in candidates:
+        orientation = dict(zip(axes, size))
+        if passes_box_height_ratio(orientation, max_box_height_ratio):
+            yield orientation

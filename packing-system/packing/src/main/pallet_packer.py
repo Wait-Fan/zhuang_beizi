@@ -159,7 +159,17 @@ class PalletPacker:
             "hard_recipe_selected": 0,
         }
 
+        last_progress = time.monotonic()
         while unfitted:
+            now = time.monotonic()
+            if now - last_progress >= 15.0:
+                done = len(boxes_in_group) - len(unfitted)
+                print(
+                    f"  - 装箱进度：本组已摆放 {done}/{len(boxes_in_group)} 箱，"
+                    f"已生成 {len(type_plan)} 盘。",
+                    flush=True,
+                )
+                last_progress = now
             pallet_id = f"{pallet_type}-{sales_order_no}-{pallet_counter}"
 
             t0 = time.time()
@@ -1828,6 +1838,7 @@ class PalletPacker:
             max_gap=self._cfg.max_box_gap_mm,
             pallet_dims=pallet_dims,
             center_of_mass_tolerance=self._cfg.center_of_mass_tolerance,
+            max_box_height_ratio=self._cfg.max_box_height_ratio,
         )
         return kept, list(removed) + list(remaining)
 

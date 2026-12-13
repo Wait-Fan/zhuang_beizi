@@ -20,7 +20,7 @@ from src.config.constants import MAX_BOX_GAP_MM
 from src.geometry.center_of_mass import validate_center_of_mass
 from src.geometry.gap_checker import passes_box_gap_constraint
 from src.geometry.support import calculate_direct_supported_area, direct_support_ratio
-from src.utils.dimensions import box_orientations, effective_dims
+from src.utils.dimensions import box_orientations, effective_dims, passes_box_height_ratio
 from src.utils.dimensions import raw_dims as get_raw_dims
 from src.utils.helpers import (
     apply_suction_pose_fields,
@@ -109,6 +109,15 @@ def build_direct_layer_packing_solution(
         footprint_area_below_enabled = True
         same_size_heavier_below_enabled = True
         reachability_enabled = True
+
+    max_box_height_ratio = getattr(constraint_config, 'max_box_height_ratio', None)
+    if max_box_height_ratio is not None:
+        items = [
+            item for item in items
+            if passes_box_height_ratio(get_raw_dims(item), max_box_height_ratio)
+        ]
+        if not items:
+            return []
 
     layer_pools = build_layer_aware_candidate_pool(
         items,
@@ -379,20 +388,17 @@ def build_centered_single_box_solution(
         ),
     )
     allow_rotation = getattr(constraint_config, 'allow_box_rotation_3d', False)
-    max_side_height_ratio = getattr(constraint_config, 'max_side_height_ratio', None)
+    max_box_height_ratio = getattr(constraint_config, 'max_box_height_ratio', None)
     for item in ordered_items:
-        if allow_rotation:
+        if allow_rotation or max_box_height_ratio is not None:
             initial_dims = get_raw_dims(item)
-            orientations = box_orientations(
-                initial_dims,
-                max_side_height_ratio=max_side_height_ratio,
-                upright_height=item.get('box_upright_height'),
-            )
         else:
             initial_dims = {axis: float(item.get(axis, 0) or 0)
                             for axis in ('length', 'width', 'height')}
-            orientations = (initial_dims,)
-        for raw_dims in orientations:
+        for raw_dims in box_orientations(
+            initial_dims, allow_rotation=allow_rotation,
+            max_box_height_ratio=max_box_height_ratio,
+        ):
             dims = effective_dims(raw_dims, xy_tolerance, z_tolerance)
             if (
                 dims['length'] <= 0
@@ -421,8 +427,6 @@ def build_centered_single_box_solution(
             item_copy = deepcopy(item)
             if raw_dims != initial_dims:
                 item_copy['layered_oriented'] = True
-                if raw_dims['height'] != initial_dims['height']:
-                    item_copy.setdefault('box_upright_height', initial_dims['height'])
             item_copy['position'] = point
             item_copy['length'] = dims['length']
             item_copy['width'] = dims['width']
